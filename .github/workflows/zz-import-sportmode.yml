@@ -1,0 +1,18 @@
+name: ZZ Import SportMode branch (one-time)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Fetch Barnum SportMode workspace branch and push it as sportmode-next-dev
+        run: |
+          git fetch https://github.com/jeremybarnum/LoopWorkspace.git next-dev-SportMode-PRs
+          git push origin FETCH_HEAD:refs/heads/sportmode-next-dev
