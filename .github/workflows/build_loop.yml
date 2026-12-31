@@ -1,6 +1,9 @@
 name: 4. Build Loop
 run-name: Build Loop (${{ github.ref_name }})
 on:
+  push:
+    branches: [sportmode-next-dev]
+    paths: [".github/workflows/build_loop.yml"]
   # No schedule here: GitHub kept disabling this workflow when it had one.
   # The "Weekly Build" experiment, which called this workflow every Saturday,
   # was disabled by GitHub too, so it was removed. Automatic build attempts
