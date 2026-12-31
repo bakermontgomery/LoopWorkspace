@@ -1,0 +1,9 @@
+diff --git a/Loop/LoopCore/Models/LoopConstants.swift b/Loop/LoopCore/Models/LoopConstants.swift
+--- a/Loop/LoopCore/Models/LoopConstants.swift
++++ b/Loop/LoopCore/Models/LoopConstants.swift
+@@ -25,6 +25,6 @@ public enum LoopConstants {
+     public static let maxCarbEntryPastTime = TimeInterval(hours: (-12))
+-    public static let maxCarbEntryFutureTime = TimeInterval(hours: 1)
++    public static let maxCarbEntryFutureTime = TimeInterval(hours: 4)
+ 
+     public static let maxOverrideDurationTime = TimeInterval(hours: 24)
