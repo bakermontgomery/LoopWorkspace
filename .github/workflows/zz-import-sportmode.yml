@@ -1,6 +1,9 @@
 name: ZZ Import SportMode branch (one-time)
 
 on:
+  push:
+    paths:
+      - ".github/workflows/zz-import-sportmode.yml"
   workflow_dispatch:
 
 jobs:
