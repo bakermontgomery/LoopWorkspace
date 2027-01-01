@@ -100,7 +100,7 @@ index 783c1b1..bfe04b1 100644
                  return NSLocalizedString("Carb entry not found or older than 24 hours", comment: "Carb error description: remote edit target not found.")
              case .entryNotEditable:
 diff --git a/Loop/Loop/Managers/ServicesManager.swift b/Loop/Loop/Managers/ServicesManager.swift
-index a837ead..ee749ee 100644
+index a837ead..bfebcdb 100644
 --- a/Loop/Loop/Managers/ServicesManager.swift
 +++ b/Loop/Loop/Managers/ServicesManager.swift
 @@ -244,13 +244,13 @@ class ServicesManager {
@@ -119,7 +119,28 @@ index a837ead..ee749ee 100644
      func deleteCarbs(syncIdentifier: String) async throws -> StoredCarbEntry
      func replaceCarbs(syncIdentifier: String, amountInGrams: Double, absorptionTime: TimeInterval, foodType: String?, startDate: Date) async throws -> StoredCarbEntry
  }
-@@ -327,8 +327,15 @@ extension ServicesManager: ServiceDelegate {
+@@ -302,7 +302,10 @@ extension ServicesManager: ServiceDelegate {
+             }
+         }
+         
+-        try await servicesManagerDelegate?.enactOverride(name: name, duration: duration, remoteAddress: remoteAddress)
++        guard let servicesManagerDelegate else {
++            throw RemoteCarbCommandError.internalError
++        }
++        try await servicesManagerDelegate.enactOverride(name: name, duration: duration, remoteAddress: remoteAddress)
+         await remoteDataServicesManager.performUpload(for: .overrides)
+     }
+     
+@@ -322,13 +325,23 @@ extension ServicesManager: ServiceDelegate {
+     }
+     
+     func cancelRemoteOverride() async throws {
+-        try await servicesManagerDelegate?.cancelCurrentOverride()
++        guard let servicesManagerDelegate else {
++            throw RemoteCarbCommandError.internalError
++        }
++        try await servicesManagerDelegate.cancelCurrentOverride()
+         await remoteDataServicesManager.performUpload(for: .overrides)
      }
      
      func deliverRemoteCarbs(amountInGrams: Double, absorptionTime: TimeInterval?, foodType: String?, startDate: Date?) async throws {
@@ -136,7 +157,7 @@ index a837ead..ee749ee 100644
              NotificationManager.sendRemoteCarbEntryNotification(amountInGrams: amountInGrams)
              await remoteDataServicesManager.performUpload(for: .carb)
              analyticsServicesManager.didAddCarbs(source: "Remote")
-@@ -385,11 +392,11 @@ extension ServicesManager: ServiceDelegate {
+@@ -385,11 +398,11 @@ extension ServicesManager: ServiceDelegate {
          }
      }
  
@@ -151,7 +172,7 @@ index a837ead..ee749ee 100644
          do {
              
              guard amountInUnits > 0 else {
-@@ -404,10 +411,14 @@ extension ServicesManager: ServiceDelegate {
+@@ -404,10 +417,14 @@ extension ServicesManager: ServiceDelegate {
                  throw BolusActionError.exceedsMaxBolus
              }
              
@@ -231,7 +252,7 @@ index 4a85888..7828bee 100644
          }
          
 diff --git a/NightscoutService/NightscoutServiceKit/NightscoutService.swift b/NightscoutService/NightscoutServiceKit/NightscoutService.swift
-index e6036ee..6b219c6 100644
+index e6036ee..0ca4836 100644
 --- a/NightscoutService/NightscoutServiceKit/NightscoutService.swift
 +++ b/NightscoutService/NightscoutServiceKit/NightscoutService.swift
 @@ -73,11 +73,13 @@ public final class NightscoutService: Service {
@@ -273,7 +294,29 @@ index e6036ee..6b219c6 100644
          let commandSource = try commandSource(notification: notification)
          await commandSource.remoteNotificationWasReceived(notification)
      }
-@@ -541,9 +551,16 @@ extension NightscoutService: RemoteCommandSourceV1Delegate {
+@@ -525,7 +535,10 @@ extension NightscoutService: RemoteCommandSourceV1Delegate {
+             switch action {
+             case .temporaryScheduleOverride(let overrideCommand):
+                 commandType = .override
+-                try await self.serviceDelegate?.enactRemoteOverride(
++                guard let serviceDelegate = self.serviceDelegate else {
++                    throw NightscoutServiceError.missingServiceDelegate
++                }
++                try await serviceDelegate.enactRemoteOverride(
+                     name: overrideCommand.name,
+                     durationTime: overrideCommand.durationTime,
+                     remoteAddress: overrideCommand.remoteAddress
+@@ -535,23 +548,37 @@ extension NightscoutService: RemoteCommandSourceV1Delegate {
+                 
+             case .cancelTemporaryOverride:
+                 commandType = .cancelOverride
+-                try await self.serviceDelegate?.cancelRemoteOverride()
++                guard let serviceDelegate = self.serviceDelegate else {
++                    throw NightscoutServiceError.missingServiceDelegate
++                }
++                try await serviceDelegate.cancelRemoteOverride()
+                 success = true
+                 message = "Override cancelled successfully"
                  
              case .bolusEntry(let bolusCommand):
                  commandType = .bolus
@@ -292,7 +335,11 @@ index e6036ee..6b219c6 100644
                  
              case .carbsEntry(let carbCommand):
                  commandType = .carbs
-@@ -551,7 +568,8 @@ extension NightscoutService: RemoteCommandSourceV1Delegate {
+-                try await self.serviceDelegate?.deliverRemoteCarbs(
++                guard let serviceDelegate = self.serviceDelegate else {
++                    throw NightscoutServiceError.missingServiceDelegate
++                }
++                try await serviceDelegate.deliverRemoteCarbs(
                      amountInGrams: carbCommand.amountInGrams,
                      absorptionTime: carbCommand.absorptionTime,
                      foodType: carbCommand.foodType,
