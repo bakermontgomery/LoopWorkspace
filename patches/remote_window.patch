@@ -1,17 +1,20 @@
 diff --git a/Loop/Loop/Managers/LoopAppManager.swift b/Loop/Loop/Managers/LoopAppManager.swift
-index d334c02..d2c3f53 100644
+index d334c02..8abc904 100644
 --- a/Loop/Loop/Managers/LoopAppManager.swift
 +++ b/Loop/Loop/Managers/LoopAppManager.swift
-@@ -1131,8 +1131,45 @@ extension LoopAppManager: ResetLoopManagerDelegate {
+@@ -1130,8 +1130,46 @@ extension LoopAppManager: ResetLoopManagerDelegate {
+ // MARK: - ServicesManagerDosingDelegate
  
  extension LoopAppManager: ServicesManagerDosingDelegate {
-     func deliverBolus(amountInUnits: Double, decisionId: UUID?, request: RemoteRequest?) async throws {
+-    func deliverBolus(amountInUnits: Double, decisionId: UUID?, request: RemoteRequest?) async throws {
++    func deliverBolus(amountInUnits: Double, decisionId: UUID?, request: RemoteRequest?) async throws -> Double {
 +        var amountInUnits = amountInUnits
 +        if let userCreatedDate = request?.requestedAt {
 +            amountInUnits = try await adjustedRemoteBolusAmount(amountInUnits: amountInUnits, userCreatedDate: userCreatedDate)
 +        }
          try await deviceDataManager.enactBolus(units: amountInUnits, metadata: DoseMetadata(origin: .remote, decisionId: decisionId, remoteRequest: request), activationType: .manualNoRecommendation)
-     }
++        return amountInUnits
++    }
 +
 +    /// Subtracts boluses delivered after the remote command was created: the caregiver could not
 +    /// have known about them when choosing the amount.
@@ -44,12 +47,11 @@ index d334c02..d2c3f53 100644
 +                return String(format: NSLocalizedString("An invalid bolus calculation occurred.", comment: "Bolus error description: invalid calculation."))
 +            }
 +        }
-+    }
+     }
  }
  
- protocol DiagnosticReportGenerator: AnyObject {
 diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
-index cd71956..c232d73 100644
+index 783c1b1..bfe04b1 100644
 --- a/Loop/Loop/Managers/LoopDataManager.swift
 +++ b/Loop/Loop/Managers/LoopDataManager.swift
 @@ -890,11 +890,24 @@ extension LoopDataManager: ServicesManagerDelegate {
@@ -70,7 +72,7 @@ index cd71956..c232d73 100644
 +            let createdDate = entry.userCreatedDate ?? entry.startDate
 +            return createdDate >= conflictStartDate
 +        })
-+        let conflictingCarbAmount = conflictingEntries.map({$0.quantity.doubleValue(for: .gram())}).reduce(0, {$0 + $1})
++        let conflictingCarbAmount = conflictingEntries.map({$0.quantity.doubleValue(for: .gram)}).reduce(0, {$0 + $1})
 +        guard conflictingCarbAmount <= maxAllowedConflictingAmountInGrams else {
 +            throw CarbActionError.conflictingTreatments(conflictingCarbAmount, minTreatmentIntervalInMinutes)
 +        }
@@ -78,7 +80,7 @@ index cd71956..c232d73 100644
          let quantity = LoopQuantity(unit: .gram, doubleValue: amountInGrams)
          let candidateCarbEntry = NewCarbEntry(syncIdentifier: UUID().uuidString, quantity: quantity, startDate: startDate, foodType: foodType, absorptionTime: absorptionTime)
  
-@@ -957,6 +970,7 @@ extension LoopDataManager: ServicesManagerDelegate {
+@@ -959,6 +972,7 @@ extension LoopDataManager: ServicesManagerDelegate {
          case invalidStartDate(Date)
          case exceedsMaxCarbs
          case invalidCarbs
@@ -86,7 +88,7 @@ index cd71956..c232d73 100644
          case entryNotFound
          case entryNotEditable
          
-@@ -966,6 +980,10 @@ extension LoopDataManager: ServicesManagerDelegate {
+@@ -968,6 +982,10 @@ extension LoopDataManager: ServicesManagerDelegate {
                  return NSLocalizedString("Exceeds maximum allowed carbs", comment: "Carb error description: carbs exceed maximum amount.")
              case .invalidCarbs:
                  return NSLocalizedString("Invalid carb amount", comment: "Carb error description: invalid carb amount.")
@@ -98,10 +100,17 @@ index cd71956..c232d73 100644
                  return NSLocalizedString("Carb entry not found or older than 24 hours", comment: "Carb error description: remote edit target not found.")
              case .entryNotEditable:
 diff --git a/Loop/Loop/Managers/ServicesManager.swift b/Loop/Loop/Managers/ServicesManager.swift
-index bffdf95..b1359e1 100644
+index a837ead..ee749ee 100644
 --- a/Loop/Loop/Managers/ServicesManager.swift
 +++ b/Loop/Loop/Managers/ServicesManager.swift
-@@ -250,7 +250,7 @@ public protocol ServicesManagerDosingDelegate: AnyObject {
+@@ -244,13 +244,13 @@ class ServicesManager {
+ }
+ 
+ public protocol ServicesManagerDosingDelegate: AnyObject {
+-    func deliverBolus(amountInUnits: Double, decisionId: UUID?, request: RemoteRequest?) async throws
++    func deliverBolus(amountInUnits: Double, decisionId: UUID?, request: RemoteRequest?) async throws -> Double
+ }
+ 
  public protocol ServicesManagerDelegate: AnyObject {
      func enactOverride(name: String, duration: TemporaryScheduleOverride.Duration?, remoteAddress: String) async throws
      func cancelCurrentOverride() async throws
@@ -110,7 +119,7 @@ index bffdf95..b1359e1 100644
      func deleteCarbs(syncIdentifier: String) async throws -> StoredCarbEntry
      func replaceCarbs(syncIdentifier: String, amountInGrams: Double, absorptionTime: TimeInterval, foodType: String?, startDate: Date) async throws -> StoredCarbEntry
  }
-@@ -327,8 +327,12 @@ extension ServicesManager: ServiceDelegate {
+@@ -327,8 +327,15 @@ extension ServicesManager: ServiceDelegate {
      }
      
      func deliverRemoteCarbs(amountInGrams: Double, absorptionTime: TimeInterval?, foodType: String?, startDate: Date?) async throws {
@@ -120,15 +129,50 @@ index bffdf95..b1359e1 100644
 +    func deliverRemoteCarbs(amountInGrams: Double, absorptionTime: TimeInterval?, foodType: String?, startDate: Date?, userCreatedDate: Date) async throws {
          do {
 -            try await servicesManagerDelegate?.deliverCarbs(amountInGrams: amountInGrams, absorptionTime: absorptionTime, foodType: foodType, startDate: startDate)
-+            try await servicesManagerDelegate?.deliverCarbs(amountInGrams: amountInGrams, absorptionTime: absorptionTime, foodType: foodType, startDate: startDate, userCreatedDate: userCreatedDate)
++            guard let servicesManagerDelegate else {
++                throw RemoteCarbCommandError.internalError
++            }
++            try await servicesManagerDelegate.deliverCarbs(amountInGrams: amountInGrams, absorptionTime: absorptionTime, foodType: foodType, startDate: startDate, userCreatedDate: userCreatedDate)
              NotificationManager.sendRemoteCarbEntryNotification(amountInGrams: amountInGrams)
              await remoteDataServicesManager.performUpload(for: .carb)
              analyticsServicesManager.didAddCarbs(source: "Remote")
+@@ -385,11 +392,11 @@ extension ServicesManager: ServiceDelegate {
+         }
+     }
+ 
+-    func deliverRemoteBolus(amountInUnits: Double, decisionId: UUID?) async throws {
+-        try await deliverRemoteBolus(amountInUnits: amountInUnits, decisionId: decisionId, request: nil)
++    func deliverRemoteBolus(amountInUnits: Double, decisionId: UUID?) async throws -> Double {
++        return try await deliverRemoteBolus(amountInUnits: amountInUnits, decisionId: decisionId, request: nil)
+     }
+ 
+-    func deliverRemoteBolus(amountInUnits: Double, decisionId: UUID?, request: RemoteRequest?) async throws {
++    func deliverRemoteBolus(amountInUnits: Double, decisionId: UUID?, request: RemoteRequest?) async throws -> Double {
+         do {
+             
+             guard amountInUnits > 0 else {
+@@ -404,10 +411,14 @@ extension ServicesManager: ServiceDelegate {
+                 throw BolusActionError.exceedsMaxBolus
+             }
+             
+-            try await servicesManagerDosingDelegate?.deliverBolus(amountInUnits: amountInUnits, decisionId: decisionId, request: request)
+-            NotificationManager.sendRemoteBolusNotification(amount: amountInUnits)
++            guard let servicesManagerDosingDelegate else {
++                throw RemoteActionUnsupportedError()
++            }
++            let enactedAmount = try await servicesManagerDosingDelegate.deliverBolus(amountInUnits: amountInUnits, decisionId: decisionId, request: request)
++            NotificationManager.sendRemoteBolusNotification(amount: enactedAmount)
+             await remoteDataServicesManager.performUpload(for: .dose)
+             analyticsServicesManager.didBolus(source: "Remote")
++            return enactedAmount
+         } catch {
+             NotificationManager.sendRemoteBolusFailureNotification(for: error, amountInUnits: amountInUnits)
+             throw error
 diff --git a/LoopKit/LoopKit/Service/Remote/RemoteActionDelegate.swift b/LoopKit/LoopKit/Service/Remote/RemoteActionDelegate.swift
-index faac41c..050a328 100644
+index faac41c..5207180 100644
 --- a/LoopKit/LoopKit/Service/Remote/RemoteActionDelegate.swift
 +++ b/LoopKit/LoopKit/Service/Remote/RemoteActionDelegate.swift
-@@ -12,6 +12,9 @@ public protocol RemoteActionDelegate: AnyObject {
+@@ -12,11 +12,14 @@ public protocol RemoteActionDelegate: AnyObject {
      func enactRemoteOverride(name: String, durationTime: TimeInterval?, remoteAddress: String) async throws
      func cancelRemoteOverride() async throws
      func deliverRemoteCarbs(amountInGrams: Double, absorptionTime: TimeInterval?, foodType: String?, startDate: Date?) async throws
@@ -137,18 +181,29 @@ index faac41c..050a328 100644
 +    func deliverRemoteCarbs(amountInGrams: Double, absorptionTime: TimeInterval?, foodType: String?, startDate: Date?, userCreatedDate: Date) async throws
      func deleteRemoteCarbs(syncIdentifier: String) async throws
      func replaceRemoteCarbs(syncIdentifier: String, amountInGrams: Double, absorptionTime: TimeInterval, foodType: String?, startDate: Date) async throws
-     func deliverRemoteBolus(amountInUnits: Double, decisionId: UUID?) async throws
-@@ -42,6 +45,10 @@ extension RemoteActionDelegate {
-         try await deliverRemoteBolus(amountInUnits: amountInUnits, decisionId: decisionId)
-     }
+-    func deliverRemoteBolus(amountInUnits: Double, decisionId: UUID?) async throws
++    func deliverRemoteBolus(amountInUnits: Double, decisionId: UUID?) async throws -> Double
+     /// Delivers a bolus for a remote command; the request is kept in the dose's metadata.
+-    func deliverRemoteBolus(amountInUnits: Double, decisionId: UUID?, request: RemoteRequest?) async throws
++    func deliverRemoteBolus(amountInUnits: Double, decisionId: UUID?, request: RemoteRequest?) async throws -> Double
  
-+    public func deliverRemoteCarbs(amountInGrams: Double, absorptionTime: TimeInterval?, foodType: String?, startDate: Date?, userCreatedDate: Date) async throws {
-+        try await deliverRemoteCarbs(amountInGrams: amountInGrams, absorptionTime: absorptionTime, foodType: foodType, startDate: startDate)
+     /// The remote actions this app performs. A service can upload this so a caregiver's app offers only these.
+     var supportedRemoteActions: Set<RemoteActionKind> { get }
+@@ -38,8 +41,12 @@ public protocol RemoteActionDelegate: AnyObject {
+ }
+ 
+ extension RemoteActionDelegate {
+-    public func deliverRemoteBolus(amountInUnits: Double, decisionId: UUID?, request: RemoteRequest?) async throws {
+-        try await deliverRemoteBolus(amountInUnits: amountInUnits, decisionId: decisionId)
++    public func deliverRemoteBolus(amountInUnits: Double, decisionId: UUID?, request: RemoteRequest?) async throws -> Double {
++        return try await deliverRemoteBolus(amountInUnits: amountInUnits, decisionId: decisionId)
 +    }
 +
-     public func deleteRemoteCarbs(syncIdentifier: String) async throws {
-         throw RemoteActionUnsupportedError()
++    public func deliverRemoteCarbs(amountInGrams: Double, absorptionTime: TimeInterval?, foodType: String?, startDate: Date?, userCreatedDate: Date) async throws {
++        try await deliverRemoteCarbs(amountInGrams: amountInGrams, absorptionTime: absorptionTime, foodType: foodType, startDate: startDate)
      }
+ 
+     public func deleteRemoteCarbs(syncIdentifier: String) async throws {
 diff --git a/NightscoutService/NightscoutServiceKit/Extensions/NightscoutUploader.swift b/NightscoutService/NightscoutServiceKit/Extensions/NightscoutUploader.swift
 index 4a85888..7828bee 100644
 --- a/NightscoutService/NightscoutServiceKit/Extensions/NightscoutUploader.swift
@@ -176,10 +231,10 @@ index 4a85888..7828bee 100644
          }
          
 diff --git a/NightscoutService/NightscoutServiceKit/NightscoutService.swift b/NightscoutService/NightscoutServiceKit/NightscoutService.swift
-index 36e6839..4ce6df6 100644
+index e6036ee..6b219c6 100644
 --- a/NightscoutService/NightscoutServiceKit/NightscoutService.swift
 +++ b/NightscoutService/NightscoutServiceKit/NightscoutService.swift
-@@ -72,11 +72,13 @@ public final class NightscoutService: Service {
+@@ -73,11 +73,13 @@ public final class NightscoutService: Service {
  
      private let log = OSLog(category: "NightscoutService")
  
@@ -194,7 +249,7 @@ index 36e6839..4ce6df6 100644
          self.commandSourceV1 = RemoteCommandSourceV1(otpManager: otpManager)
          self.commandSourceV1.delegate = self
      }
-@@ -94,7 +96,7 @@ public final class NightscoutService: Service {
+@@ -95,7 +97,7 @@ public final class NightscoutService: Service {
  
          self.lastUploadedProfile = Locked(rawState["lastUploadedProfile"] as? String)
  
@@ -203,7 +258,7 @@ index 36e6839..4ce6df6 100644
          self.commandSourceV1 = RemoteCommandSourceV1(otpManager: otpManager)
          self.commandSourceV1.delegate = self
          
-@@ -494,6 +496,14 @@ extension NightscoutService: RemoteDataService {
+@@ -495,6 +497,14 @@ extension NightscoutService: RemoteDataService {
  
      
      public func remoteNotificationWasReceived(_ notification: [String: AnyObject]) async throws {
@@ -218,20 +273,26 @@ index 36e6839..4ce6df6 100644
          let commandSource = try commandSource(notification: notification)
          await commandSource.remoteNotificationWasReceived(notification)
      }
-@@ -540,7 +550,11 @@ extension NightscoutService: RemoteCommandSourceV1Delegate {
+@@ -541,9 +551,16 @@ extension NightscoutService: RemoteCommandSourceV1Delegate {
                  
              case .bolusEntry(let bolusCommand):
                  commandType = .bolus
 -                try await self.serviceDelegate?.deliverRemoteBolus(amountInUnits: bolusCommand.amountInUnits, decisionId: nil)
-+                try await self.serviceDelegate?.deliverRemoteBolus(
++                guard let serviceDelegate = self.serviceDelegate else {
++                    throw NightscoutServiceError.missingServiceDelegate
++                }
++                let enactedAmount = try await serviceDelegate.deliverRemoteBolus(
 +                    amountInUnits: bolusCommand.amountInUnits,
 +                    decisionId: nil,
 +                    request: RemoteRequest(serviceIdentifier: pluginIdentifier, requester: remoteNotification.enteredBy, requestedAt: bolusCommand.userCreatedDate)
 +                )
                  success = true
-                 message = String(format: "Bolus of %.2f units delivered successfully", bolusCommand.amountInUnits)
+-                message = String(format: "Bolus of %.2f units delivered successfully", bolusCommand.amountInUnits)
++                message = String(format: "Bolus of %.2f units delivered successfully", enactedAmount)
                  
-@@ -550,7 +564,8 @@ extension NightscoutService: RemoteCommandSourceV1Delegate {
+             case .carbsEntry(let carbCommand):
+                 commandType = .carbs
+@@ -551,7 +568,8 @@ extension NightscoutService: RemoteCommandSourceV1Delegate {
                      amountInGrams: carbCommand.amountInGrams,
                      absorptionTime: carbCommand.absorptionTime,
                      foodType: carbCommand.foodType,
