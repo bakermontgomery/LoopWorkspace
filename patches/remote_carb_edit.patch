@@ -1,8 +1,8 @@
 diff --git a/Loop/Loop/Managers/LoopDataManager.swift b/Loop/Loop/Managers/LoopDataManager.swift
-index 8296f28..cd71956 100644
+index 8296f28..783c1b1 100644
 --- a/Loop/Loop/Managers/LoopDataManager.swift
 +++ b/Loop/Loop/Managers/LoopDataManager.swift
-@@ -891,32 +891,64 @@ extension LoopDataManager: ServicesManagerDelegate {
+@@ -891,32 +891,66 @@ extension LoopDataManager: ServicesManagerDelegate {
      //Carb Entry
      
      func deliverCarbs(amountInGrams: Double, absorptionTime: TimeInterval?, foodType: String?, startDate: Date?) async throws {
@@ -22,7 +22,9 @@ index 8296f28..cd71956 100644
 +
 +    func deleteCarbs(syncIdentifier: String) async throws -> StoredCarbEntry {
 +        let entry = try await remoteEditableCarbEntry(syncIdentifier: syncIdentifier)
-+        let _ = try await carbStore.deleteCarbEntry(entry)
++        guard try await carbStore.deleteCarbEntry(entry) else {
++            throw CarbActionError.entryNotFound
++        }
 +        return entry
 +    }
 +
@@ -81,7 +83,7 @@ index 8296f28..cd71956 100644
      }
      
      enum CarbActionError: LocalizedError {
-@@ -925,6 +957,8 @@ extension LoopDataManager: ServicesManagerDelegate {
+@@ -925,6 +959,8 @@ extension LoopDataManager: ServicesManagerDelegate {
          case invalidStartDate(Date)
          case exceedsMaxCarbs
          case invalidCarbs
@@ -90,7 +92,7 @@ index 8296f28..cd71956 100644
          
          var errorDescription: String? {
              switch  self {
-@@ -932,6 +966,10 @@ extension LoopDataManager: ServicesManagerDelegate {
+@@ -932,6 +968,10 @@ extension LoopDataManager: ServicesManagerDelegate {
                  return NSLocalizedString("Exceeds maximum allowed carbs", comment: "Carb error description: carbs exceed maximum amount.")
              case .invalidCarbs:
                  return NSLocalizedString("Invalid carb amount", comment: "Carb error description: invalid carb amount.")
@@ -141,7 +143,7 @@ index 42eff19..cd17bfd 100644
      static func sendMissedMealNotification(mealStart: Date, amountInGrams: Double, delay: TimeInterval? = nil) {
          let notification = UNMutableNotificationContent()
 diff --git a/Loop/Loop/Managers/ServicesManager.swift b/Loop/Loop/Managers/ServicesManager.swift
-index 2e9a086..bffdf95 100644
+index 2e9a086..a837ead 100644
 --- a/Loop/Loop/Managers/ServicesManager.swift
 +++ b/Loop/Loop/Managers/ServicesManager.swift
 @@ -251,6 +251,8 @@ public protocol ServicesManagerDelegate: AnyObject {
@@ -153,17 +155,21 @@ index 2e9a086..bffdf95 100644
  }
  
  // MARK: - StatefulPluggableDelegate
-@@ -336,6 +338,48 @@ extension ServicesManager: ServiceDelegate {
+@@ -336,6 +338,53 @@ extension ServicesManager: ServiceDelegate {
          }
      }
      
++    var supportedRemoteActions: Set<RemoteActionKind> {
++        [.override, .cancelOverride, .carbs, .carbsDelete, .carbsEdit, .bolus]
++    }
++
 +    func deleteRemoteCarbs(syncIdentifier: String) async throws {
 +        do {
 +            guard let servicesManagerDelegate else {
 +                throw RemoteCarbCommandError.internalError
 +            }
 +            let deleted = try await servicesManagerDelegate.deleteCarbs(syncIdentifier: syncIdentifier)
-+            let body = String(format: NSLocalizedString("Remote Carbs Delete: %d grams removed", comment: "The notification body for a successful remote carb delete. (1: Carb amount in grams)"), Int(deleted.quantity.doubleValue(for: .gram())))
++            let body = String(format: NSLocalizedString("Remote Carbs Delete: %d grams removed", comment: "The notification body for a successful remote carb delete. (1: Carb amount in grams)"), Int(deleted.quantity.doubleValue(for: .gram)))
 +            NotificationManager.sendRemoteCarbChangeNotification(body: body)
 +            await remoteDataServicesManager.performUpload(for: .carb)
 +        } catch {
@@ -174,15 +180,16 @@ index 2e9a086..bffdf95 100644
 +    }
 +
 +    func replaceRemoteCarbs(syncIdentifier: String, amountInGrams: Double, absorptionTime: TimeInterval, foodType: String?, startDate: Date) async throws {
-+        let body = String(format: NSLocalizedString("Remote Carbs Edit: %d grams", comment: "The carb amount message for a remote carb edit notification. (1: Carb amount in grams)"), Int(amountInGrams))
 +        do {
 +            guard let servicesManagerDelegate else {
 +                throw RemoteCarbCommandError.internalError
 +            }
-+            _ = try await servicesManagerDelegate.replaceCarbs(syncIdentifier: syncIdentifier, amountInGrams: amountInGrams, absorptionTime: absorptionTime, foodType: foodType, startDate: startDate)
++            let replaced = try await servicesManagerDelegate.replaceCarbs(syncIdentifier: syncIdentifier, amountInGrams: amountInGrams, absorptionTime: absorptionTime, foodType: foodType, startDate: startDate)
++            let body = String(format: NSLocalizedString("Remote Carbs Edit: %d grams", comment: "The carb amount message for a remote carb edit notification. (1: Carb amount in grams)"), Int(replaced.quantity.doubleValue(for: .gram)))
 +            NotificationManager.sendRemoteCarbChangeNotification(body: body)
 +            await remoteDataServicesManager.performUpload(for: .carb)
 +        } catch {
++            let body = NSLocalizedString("Remote Carbs Edit", comment: "The notification body prefix for a failed remote carb edit")
 +            NotificationManager.sendRemoteCarbChangeFailureNotification(body: body, error: error)
 +            throw error
 +        }
@@ -353,10 +360,18 @@ index d7c824b..f93dd9d 100644
  				A941B09929BD4ACA00F91340 /* BolusRemoteNotificationTestCase.swift in Sources */,
  				A941B09B29BD4ACA00F91340 /* OverrideCancelRemoteNotificationTestCase.swift in Sources */,
 diff --git a/NightscoutService/NightscoutServiceKit/NightscoutService.swift b/NightscoutService/NightscoutServiceKit/NightscoutService.swift
-index 7bf8dc2..36e6839 100644
+index 7bf8dc2..e6036ee 100644
 --- a/NightscoutService/NightscoutServiceKit/NightscoutService.swift
 +++ b/NightscoutService/NightscoutServiceKit/NightscoutService.swift
-@@ -23,7 +23,7 @@ public final class NightscoutService: Service {
+@@ -14,6 +14,7 @@ public enum NightscoutServiceError: Error {
+     case incompatibleTherapySettings
+     case missingCredentials
+     case missingCommandSource
++    case missingServiceDelegate
+ }
+ 
+ 
+@@ -23,7 +24,7 @@ public final class NightscoutService: Service {
  
      public static let localizedTitle = LocalizedString("Nightscout", comment: "The title of the Nightscout service")
      
@@ -365,7 +380,7 @@ index 7bf8dc2..36e6839 100644
  
      public weak var serviceDelegate: ServiceDelegate?
      
-@@ -518,6 +518,7 @@ extension NightscoutService: RemoteCommandSourceV1Delegate {
+@@ -518,6 +519,7 @@ extension NightscoutService: RemoteCommandSourceV1Delegate {
          var commandType: RemoteNotificationResponseManager.CommandType = .bolus // Default, will be set in switch
          var success = false
          var message = ""
@@ -373,7 +388,7 @@ index 7bf8dc2..36e6839 100644
          
          do {
              switch action {
-@@ -553,6 +554,26 @@ extension NightscoutService: RemoteCommandSourceV1Delegate {
+@@ -553,6 +555,32 @@ extension NightscoutService: RemoteCommandSourceV1Delegate {
                  )
                  success = true
                  message = String(format: "Carbs entry of %.1f g delivered successfully", carbCommand.amountInGrams)
@@ -381,14 +396,20 @@ index 7bf8dc2..36e6839 100644
 +            case .carbsDelete(let deleteCommand):
 +                commandType = .carbsDelete
 +                syncIdentifier = deleteCommand.syncIdentifier
-+                try await self.serviceDelegate?.deleteRemoteCarbs(syncIdentifier: deleteCommand.syncIdentifier)
++                guard let serviceDelegate = self.serviceDelegate else {
++                    throw NightscoutServiceError.missingServiceDelegate
++                }
++                try await serviceDelegate.deleteRemoteCarbs(syncIdentifier: deleteCommand.syncIdentifier)
 +                success = true
 +                message = "Carb entry deleted successfully"
 +
 +            case .carbsEdit(let editCommand):
 +                commandType = .carbsEdit
 +                syncIdentifier = editCommand.syncIdentifier
-+                try await self.serviceDelegate?.replaceRemoteCarbs(
++                guard let serviceDelegate = self.serviceDelegate else {
++                    throw NightscoutServiceError.missingServiceDelegate
++                }
++                try await serviceDelegate.replaceRemoteCarbs(
 +                    syncIdentifier: editCommand.syncIdentifier,
 +                    amountInGrams: editCommand.amountInGrams,
 +                    absorptionTime: editCommand.absorptionTime,
@@ -400,7 +421,7 @@ index 7bf8dc2..36e6839 100644
              }
          } catch {
              message = "Command failed: \(error.localizedDescription)"
-@@ -562,7 +583,8 @@ extension NightscoutService: RemoteCommandSourceV1Delegate {
+@@ -562,7 +590,8 @@ extension NightscoutService: RemoteCommandSourceV1Delegate {
                      to: returnInfo,
                      commandType: commandType,
                      success: false,
@@ -410,7 +431,7 @@ index 7bf8dc2..36e6839 100644
                  )
              }
              throw error
-@@ -574,7 +596,8 @@ extension NightscoutService: RemoteCommandSourceV1Delegate {
+@@ -574,7 +603,8 @@ extension NightscoutService: RemoteCommandSourceV1Delegate {
                  to: returnInfo,
                  commandType: commandType,
                  success: success,
